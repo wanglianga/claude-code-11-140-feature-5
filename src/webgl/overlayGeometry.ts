@@ -1,5 +1,17 @@
 import type { Coord3, SliceAxis, ToolId } from '../core/types';
 
+/** A lamp marker for the bake overlay. */
+export interface LampMarker {
+  cell: Coord3;
+  rgb: [number, number, number];
+  invalid: boolean;
+}
+
+export interface AnalysisBoxMarker {
+  lo: Coord3;
+  hi: Coord3;
+}
+
 /**
  * Pure builders for interactive overlay geometry (hover cell, entry face,
  * add-target, drag box, sphere brush, section plane). All coordinates are the
@@ -24,6 +36,8 @@ export interface OverlayState {
   box?: { lo: Coord3; hi: Coord3 } | null;
   sphere?: { center: Coord3; radius: number } | null;
   sectionPlane?: { axis: SliceAxis; layer: number; size: number } | null;
+  analysisBox?: AnalysisBoxMarker | null;
+  lamps?: LampMarker[];
 }
 
 function pushSeg(out: number[], a: Coord3, b: Coord3): void {
@@ -168,9 +182,39 @@ const COLORS: Record<string, [number, number, number, number]> = {
   sphere: [0.99, 0.67, 0.95, 0.95],
 };
 
+/** Small wire cube (edge 0.62) centred on the lamp cell centre. */
+export function lampMarkerParts(marker: LampMarker): OverlayPart[] {
+  const [x, y, z] = marker.cell;
+  const q = 0.19; // half edge of the inner marker cube
+  const lo: Coord3 = [x + 0.5 - q, y + 0.5 - q, z + 0.5 - q];
+  const hi: Coord3 = [x + 0.5 + q, y + 0.5 + q, z + 0.5 + q];
+  const col: [number, number, number, number] = marker.invalid
+    ? [1.0, 0.28, 0.28, 1.0]
+    : [marker.rgb[0], marker.rgb[1], marker.rgb[2], 1.0];
+  const cellCol: [number, number, number, number] = marker.invalid
+    ? [1.0, 0.35, 0.35, 0.85]
+    : [marker.rgb[0] * 0.6 + 0.4, marker.rgb[1] * 0.6 + 0.4, marker.rgb[2] * 0.6 + 0.4, 0.7];
+  return [
+    { positions: unitCellEdges(marker.cell), mode: 'lines', color: cellCol },
+    { positions: boxEdges(lo, hi), mode: 'lines', color: col },
+  ];
+}
+
 /** Build the full overlay part list from the current interaction state. */
 export function buildOverlayParts(o: OverlayState): OverlayPart[] {
   const parts: OverlayPart[] = [];
+
+  if (o.analysisBox) {
+    parts.push({
+      positions: boxEdges(o.analysisBox.lo, o.analysisBox.hi),
+      mode: 'lines',
+      color: [0.72, 0.55, 1.0, 0.95],
+    });
+  }
+
+  if (o.lamps) {
+    for (const lamp of o.lamps) parts.push(...lampMarkerParts(lamp));
+  }
 
   if (o.sectionPlane) {
     parts.push(...sectionPlaneParts(o.sectionPlane.axis, o.sectionPlane.layer, o.sectionPlane.size));

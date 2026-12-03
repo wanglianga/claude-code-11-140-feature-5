@@ -142,4 +142,10 @@ export interface ProjectDoc {
   revision: number;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Optional fictional grid light-field bake block (box, lamps, attenuation,
+   * solve job and confirmed faces). Kept separate from the volume; strict
+   * validation lives in core/bakeDoc.ts. Absent on older documents.
+   */
+  bakeBlock?: import('./bakeDoc').BakeBlock;
 }

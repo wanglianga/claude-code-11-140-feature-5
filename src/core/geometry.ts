@@ -51,9 +51,24 @@ export function colorMapOf(materials: MaterialDef[]): Map<number, Coord3> {
   return m;
 }
 
+/**
+ * Optional bake-preview colour source. Faces of solid cells inside the
+ * analysis box use a derived RGB (material channel × L/(1+L)); a face with no
+ * in-box air neighbour has no entry and is painted black. Solid cells outside
+ * the box keep their original material colour — the box's permanent blackness
+ * is a property of the fictional field, not of the whole model.
+ */
+export interface BakeColorSource {
+  /** True when a solid cell belongs to the analysis box region. */
+  isInBox(cell: Coord3): boolean;
+  /** Derived 0..1 RGB for one exposed face, or undefined (→ black in box). */
+  faceRgb01(cell: Coord3, normal: Coord3): [number, number, number] | undefined;
+}
+
 export function buildSurfaceGeometry(
   vol: OctreeVolume,
   materials: MaterialDef[],
+  bake?: BakeColorSource | null,
 ): SurfaceGeometry {
   const t0 = nowMs();
   const colorMap = colorMapOf(materials);
@@ -69,12 +84,13 @@ export function buildSurfaceGeometry(
     uz: number,
     faceIndex: number,
     rgb: Coord3,
+    rgb01?: [number, number, number],
   ): void => {
     const f = FACES[faceIndex];
     const base = positions.length / 3;
-    const cr = rgb[0] / 255;
-    const cg = rgb[1] / 255;
-    const cb = rgb[2] / 255;
+    const cr = rgb01 ? rgb01[0] : rgb[0] / 255;
+    const cg = rgb01 ? rgb01[1] : rgb[1] / 255;
+    const cb = rgb01 ? rgb01[2] : rgb[2] / 255;
     for (const c of f.corners) {
       positions.push(ux + c[0], uy + c[1], uz + c[2]);
       normals.push(f.n[0], f.n[1], f.n[2]);
@@ -82,6 +98,12 @@ export function buildSurfaceGeometry(
     }
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     faceCount++;
+  };
+
+  /** Resolve the preview colour of one face (undefined → material default). */
+  const bakeColor = (cell: Coord3, normal: Coord3): [number, number, number] | undefined => {
+    if (!bake || !bake.isInBox(cell)) return undefined;
+    return bake.faceRgb01(cell, normal) ?? [0, 0, 0];
   };
 
   const processLeaf = (leaf: OctLeaf): void => {
@@ -93,7 +115,8 @@ export function buildSurfaceGeometry(
     for (let j = 0; j < s; j++) {
       for (let k = 0; k < s; k++) {
         if (v.get(x + s, y + j, z + k) === 0) {
-          emitQuad(x + s - 1, y + j, z + k, 0, rgb);
+          const cell: Coord3 = [x + s - 1, y + j, z + k];
+          emitQuad(x + s - 1, y + j, z + k, 0, rgb, bakeColor(cell, [1, 0, 0]));
         }
       }
     }
@@ -101,7 +124,8 @@ export function buildSurfaceGeometry(
     for (let j = 0; j < s; j++) {
       for (let k = 0; k < s; k++) {
         if (v.get(x - 1, y + j, z + k) === 0) {
-          emitQuad(x, y + j, z + k, 1, rgb);
+          const cell: Coord3 = [x, y + j, z + k];
+          emitQuad(x, y + j, z + k, 1, rgb, bakeColor(cell, [-1, 0, 0]));
         }
       }
     }
@@ -109,7 +133,8 @@ export function buildSurfaceGeometry(
     for (let i = 0; i < s; i++) {
       for (let k = 0; k < s; k++) {
         if (v.get(x + i, y + s, z + k) === 0) {
-          emitQuad(x + i, y + s - 1, z + k, 2, rgb);
+          const cell: Coord3 = [x + i, y + s - 1, z + k];
+          emitQuad(x + i, y + s - 1, z + k, 2, rgb, bakeColor(cell, [0, 1, 0]));
         }
       }
     }
@@ -117,7 +142,8 @@ export function buildSurfaceGeometry(
     for (let i = 0; i < s; i++) {
       for (let k = 0; k < s; k++) {
         if (v.get(x + i, y - 1, z + k) === 0) {
-          emitQuad(x + i, y, z + k, 3, rgb);
+          const cell: Coord3 = [x + i, y, z + k];
+          emitQuad(x + i, y, z + k, 3, rgb, bakeColor(cell, [0, -1, 0]));
         }
       }
     }
@@ -125,7 +151,8 @@ export function buildSurfaceGeometry(
     for (let i = 0; i < s; i++) {
       for (let j = 0; j < s; j++) {
         if (v.get(x + i, y + j, z + s) === 0) {
-          emitQuad(x + i, y + j, z + s - 1, 4, rgb);
+          const cell: Coord3 = [x + i, y + j, z + s - 1];
+          emitQuad(x + i, y + j, z + s - 1, 4, rgb, bakeColor(cell, [0, 0, 1]));
         }
       }
     }
@@ -133,7 +160,8 @@ export function buildSurfaceGeometry(
     for (let i = 0; i < s; i++) {
       for (let j = 0; j < s; j++) {
         if (v.get(x + i, y + j, z - 1) === 0) {
-          emitQuad(x + i, y + j, z, 5, rgb);
+          const cell: Coord3 = [x + i, y + j, z];
+          emitQuad(x + i, y + j, z, 5, rgb, bakeColor(cell, [0, 0, -1]));
         }
       }
     }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectController } from '../core/controller';
-import { buildSectionImage, type SectionImage } from '../core/section';
+import { buildSectionImage, type SectionBakeSource, type SectionImage } from '../core/section';
 import { rgbToCss } from '../core/coords';
 import type { SliceAxis } from '../core/types';
 
@@ -12,6 +12,7 @@ interface SectionPanelProps {
   onLayerChange: (l: number) => void;
   showPlane: boolean;
   onShowPlaneChange: (v: boolean) => void;
+  bakeSource: SectionBakeSource | null;
 }
 
 const AXES: Array<{ id: SliceAxis; label: string; desc: string }> = [
@@ -28,6 +29,7 @@ export function SectionPanel({
   onLayerChange,
   showPlane,
   onShowPlaneChange,
+  bakeSource,
 }: SectionPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -65,16 +67,17 @@ export function SectionPanel({
     const token = controller.currentJobToken();
     const timer = window.setTimeout(() => {
       if (job !== jobRef.current) return; // a newer slice request superseded this
-      const img = buildSectionImage(controller.vol, axis, layer, controller.doc.materials);
+      const img = buildSectionImage(controller.vol, axis, layer, controller.doc.materials, bakeSource);
       if (job !== jobRef.current || token !== controller.currentJobToken()) return; // stale model
       imageRef.current = img;
       setBuildMs(img.buildMs);
       paint();
     }, 0);
     return () => window.clearTimeout(timer);
-    // volumeVersion drives rebuilds after edits/undo/redo/load.
+    // volumeVersion drives rebuilds after edits/undo/redo/load; bakeSource
+    // identity changes whenever the bake controller emits a new field.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controller, axis, layer, controller.volumeVersion, canvasSize]);
+  }, [controller, axis, layer, controller.volumeVersion, canvasSize, bakeSource]);
 
   function paint(): void {
     const canvas = canvasRef.current;

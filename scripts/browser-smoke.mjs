@@ -36,6 +36,16 @@ function check(name, cond, extra = '') {
   if (!cond) process.exitCode = 1;
 }
 
+// Screenshots are evidence artifacts; under SwiftShader they can occasionally
+// time out. Never let a flaky capture fail the functional assertions.
+async function shot(name) {
+  try {
+    await page.screenshot({ path: join(shotDir, name), timeout: 60000 });
+  } catch (e) {
+    console.log(`WARN  screenshot ${name} skipped: ${String(e.message).split('\n')[0]}`);
+  }
+}
+
 const HEADLESS_SHELL = '/tmp/chs/chrome-linux/headless_shell';
 const FULL_CHROME = '/home/node/.cache/ms-playwright/chromium-1148/chrome-linux/chrome';
 const executablePath = existsSync(HEADLESS_SHELL)
@@ -73,7 +83,7 @@ try {
   });
   check('WebGL context active', typeof glVersion === 'string' && /WebGL/.test(glVersion ?? ''), glVersion ?? 'null');
 
-  await page.screenshot({ path: join(shotDir, '01-initial-tunnel.png') });
+  await shot('01-initial-tunnel.png');
 
   // ---- click the centre of the 3D view: default tool is addCell ----
   const canvas = page.locator('.viewport-canvas').first();
@@ -85,7 +95,7 @@ try {
   const hudText = await page.locator('.viewport-hud').textContent();
   check('click produces pick HUD', /格 \([-\d, ]+\)/.test(hudText ?? ''), hudText?.replace(/\s+/g, ' ').slice(0, 160));
 
-  const historyTab = page.locator('.right-tabs .rtab').nth(1);
+  const historyTab = page.locator('.right-tabs .rtab', { hasText: '历史' });
   await historyTab.click();
   await page.waitForTimeout(200);
   const historyItems = page.locator('.history-item');
@@ -93,7 +103,7 @@ try {
   check('one atomic add entry in history', histCount === 1, `items=${histCount}`);
   const firstLabel = await page.locator('.history-item .history-label').first().textContent();
   check('entry is 单格添加', (firstLabel ?? '').includes('单格添加'), firstLabel ?? '');
-  await page.screenshot({ path: join(shotDir, '02-history-add.png') });
+  await shot('02-history-add.png');
 
   // ---- undo / redo restores materials and selection ----
   await page.keyboard.press('Control+z');
@@ -106,7 +116,7 @@ try {
   check('Ctrl+Shift+Z restores entry', (await page.locator('.history-item').count()) === 1);
 
   // ---- section canvas shows real materials ----
-  await page.locator('.right-tabs .rtab').nth(0).click();
+  await page.locator('.right-tabs .rtab', { hasText: '逐层截面' }).click();
   await page.waitForTimeout(800);
   const section = await page.evaluate(() => {
     const c = document.querySelector('.section-canvas');
@@ -121,7 +131,7 @@ try {
     return { w: c.width, h: c.height, colored };
   });
   check('section raster has real material pixels', !!section && section.colored > 2000, JSON.stringify(section));
-  await page.screenshot({ path: join(shotDir, '03-section.png') });
+  await shot('03-section.png');
 
   // Hover the section and read the coordinate readout.
   const secBox = await page.locator('.section-canvas').boundingBox();
@@ -168,7 +178,7 @@ try {
   const restoredName = await page.locator('.statusbar .name-chip').textContent();
   check('reload restores tunnel project', (restoredName ?? '').includes('隧道示范'), restoredName ?? '');
 
-  await page.locator('.right-tabs .rtab').nth(2).click(); // 结构/代价
+  await page.locator('.right-tabs .rtab', { hasText: '结构 / 代价' }).click(); // 结构/代价
   await page.waitForTimeout(300);
   const occupiedText = await page
     .locator('.stat-item', { hasText: '占用格（非空）' })
@@ -179,10 +189,10 @@ try {
     occupiedText?.replace(/[,\s]/g, '') === '360486',
     occupiedText ?? '',
   );
-  await page.screenshot({ path: join(shotDir, '04-reloaded-stats.png') });
+  await shot('04-reloaded-stats.png');
 
   // ---- in-app 128 benchmark ----
-  await page.locator('.right-tabs .rtab').nth(0).click();
+  await page.locator('.right-tabs .rtab', { hasText: '逐层截面' }).click();
   const sampleMenu = page.locator('.top-actions .menu').nth(1);
   await sampleMenu.locator('.top-btn').click();
   await page.waitForTimeout(150);
@@ -193,7 +203,7 @@ try {
   check('benchmark report rendered', (reportText ?? '').includes('128') && (reportText ?? '').includes('checksum'), (reportText ?? '').slice(0, 120));
   check('benchmark includes box phase faces 24576', (reportText ?? '').includes('faces=24576'));
   check('benchmark records boundary stroke OOB', /oob=[1-9]/.test(reportText ?? ''));
-  await page.screenshot({ path: join(shotDir, '05-benchmark.png') });
+  await shot('05-benchmark.png');
   await page.locator('.modal-close').first().click();
   await page.waitForTimeout(300);
 

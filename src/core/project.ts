@@ -1,5 +1,6 @@
 import { OctreeVolume, ProjectImportError } from './octree';
 import { fnv1a32 } from './coords';
+import { parseBakeBlock } from './bakeDoc';
 import type {
   DomainSize,
   MaterialDef,
@@ -195,6 +196,8 @@ export function parseAndBuild(raw: unknown): { doc: ProjectDoc; volume: OctreeVo
     revision: typeof raw.revision === 'number' && Number.isInteger(raw.revision) ? raw.revision : 0,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    // Strictly validated; a corrupt bake block rejects the whole import.
+    bakeBlock: raw.bakeBlock == null ? undefined : parseBakeBlock(raw.bakeBlock),
   };
   return { doc, volume };
 }

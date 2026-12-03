@@ -4,6 +4,8 @@
 
 作者可以在 32 / 64 / 128 边长的整数格工作域里旋转视角、点面增删单格、拖框填充、挖盒、使用球形笔刷、选材换色、连续撤销重做，并通过 X/Y/Z 逐层截面检查内部（贯通孔、封闭腔、不同色接面都真实可见）。
 
+此外，右侧「格光场」页提供一个**虚构格光场烘焙模式**（明确不宣称物理渲染）：在各边最多 8 格的整数分析盒里，让光真正沿空气通路传播——小房间开门后，里面的亮度随通路变化，而不是只把灯旁几个表面涂亮。
+
 ---
 
 ## 1. 快速开始
@@ -73,6 +75,47 @@ docker run --rm -p 8080:8080 voxel-tunnel-studio
 
 ---
 
+## 2.5 虚构格光场烘焙模式
+
+**定位是虚构场，不是物理渲染。** 作者选择一个各边最多 8 格的整数分析盒（`[lo,hi)` 半开整数框），**盒外恒黑**——这只是分析盒的设定，不代表整个模型无光。盒内实体仍阻隔；空气格带衰减 `a ∈ [0, 0.8]`，并可放置 RGB 灯。
+
+### 方程（固定除以 6）
+
+每个颜色通道在盒内空气格集合上独立求解
+
+```
+L(v) = E(v) + a(v)/6 · Σ_{u ∈ v 的六邻空气格} L(u)
+```
+
+- 实体格或盒外邻居贡献 0；**除数恒为 6，空气邻居少于 6 时也绝不按邻居数重新归一**。
+- 空气格的每通道发光 `E` 是该格各灯通道之和，必须落在 `[0,1]`，否则整次烘焙被拒绝（不钳制、不静默）。
+- 写为矩阵即 `(I − B)L = E`，其中 `B[i][j] = a(i)/6`（i、j 为相邻空气格）。因 B 行和 ≤ 0.8，矩阵严格对角占优，解唯一且非负。
+
+### 求解与确认
+
+- 提供两条实现者可选的路径：**LU 分解 + 回代**（改灯不改墙时缓存分解、只做回代）与**逐轮同步 Jacobi 更新**（从 `L0=E` 起，每轮 `L←E+B·L`，按残差停止）。
+- 停止/确认条件：**每通道残差无穷范数 ≤ `2e-7`**。由 `‖B‖∞ ≤ 0.8`，逐格误差上界为 `2e-7/(1−0.8)=1e-6`。只看画面稳定不算数，必须计算残差。
+- Jacobi 作业分块在事件循环中驱动，可随时**取消**；取消只保留未完成迭代（draft），不会确认。换盒、改墙、改灯或改衰减后，旧确认光场立即变为「旧光场（stale）」，保留可查看但不能再当当前成品。
+
+### 面色（派生，不覆盖原材料）
+
+实体外露面按其相邻空气格的 `L` 着色，每通道
+
+```
+面色通道 = 原材料通道(0..1) × L/(1+L)
+```
+
+没有盒内相邻空气的面为黑。该颜色只是视图派生，可在「原材质 / 烘焙预览」间切换，原材料永不被修改。剖面页同样叠加显示空气格的实际非负光场（`L/(1+L)` 色调映射，精确值在逐格检查里）。
+
+### 状态、检查与文件
+
+- **灯位、空气衰减、求解作业、已确认面色分别保存**；被新墙覆盖的灯列为**无效灯**并阻止新烘焙确认，绝不自动挪到附近。
+- 可逐格查看方程左边 `L`、右边 `E+a/6·ΣL邻`、邻居和与逐通道残差，以及实体每个外露面的照明空气格、L、原料色与派生色。
+- 导出独立烘焙 JSON：含**分析盒、原体积版、灯、参数、格场（E/L/衰减/空气格）与面色**。另有独立**读入页**，由文件重建矩阵、重新计算残差、独立重解并逐一重算面色，不信任文件里存的数字；签名不符会标记为旧光场。
+- 教学示例：「光场双房小屋」（隔墙开门 + 双灯 + 8³ 盒）演示开门前后亮度随通路变化；「双格标定」对应精确解 `L1=100/99`、`L2=10/99`。空盒、无灯、孤立空气、最大衰减 a=0.8、反复撤销开门均有自动化测试覆盖。
+
+---
+
 ## 3. 架构与选定结构
 
 ```
@@ -86,9 +129,12 @@ src/
     geometry.ts            纯表面提取：仅 实体↔空（含域外） 外露面，索引网格 + 绕序校验
     section.ts             纯截面栅格（RGBA + materialIds + 像素↔坐标映射）
     history.ts            原子撤销/重做与选中快照
-    controller.ts          React 无关的工程控制器（版本令牌 volumeVersion、订阅、保存状态）
-    project.ts             ProjectDoc 工厂与 parseAndBuild 全量校验
-    samples.ts             隧道示范场景
+    controller.ts          React 无关的工程控制器（版本令牌 volumeVersion、订阅、保存状态、内嵌 BakeController）
+    project.ts             ProjectDoc 工厂与 parseAndBuild 全量校验（含烘焙块）
+    lightfield.ts          虚构格光场：分析盒/空气衰减/灯校验、B=a/6 耦合、LU 分解回代、分块 Jacobi、残差/面色
+    bakeDoc.ts             烘焙块与独立烘焙导出 JSON 的严格解析、读入页重算残差与面色
+    bakeController.ts      烘焙状态机：盒/灯/衰减、矩阵准备与 LU 缓存、可取消作业、无效灯、旧确认 vs 当前输入
+    samples.ts             隧道示范、光场双房小屋、双格标定(100/99) 场景
     benchmark.ts           128 场景阶段定义、逐阶段度量、文本报告
     camera.ts              列主序 mat4（perspective/lookAt/invert）、轨道相机、屏幕射线
   storage/idb.ts            IndexedDB 封装、JSON 导入读取、导出下载
@@ -96,10 +142,12 @@ src/
     renderer.ts            原生 WebGL2（WebGL1+uint 索引回退）渲染器：实体光照网格 + 平面叠加通道
     overlayGeometry.ts     悬停格/进入面/补格目标/框选/球笔/切面的纯叠加几何
   ui/                      React 组件
-    App.tsx                布局、状态、自动保存、快捷键、工程/示例/基准编排、模态
+    App.tsx                布局、状态、自动保存、快捷键、工程/示例/基准编排、模态、烘焙 Tab 与导出
     Toolbar.tsx            工具组 + 半径 + 材料表/自定义材料
-    Viewport.tsx           Canvas + WebGL 生命周期 + 指针交互状态机（点击/拖框/球笔/涂色/轨道/缩放）
-    SectionPanel.tsx       守卫式异步截面（job id + 版本令牌，旧切片不得盖新造型）
+    Viewport.tsx           Canvas + WebGL 生命周期 + 指针交互状态机（点击/拖框/球笔/涂色/轨道/缩放）+ 烘焙面色/灯/分析盒叠加
+    SectionPanel.tsx       守卫式异步截面（job id + 版本令牌，旧切片不得盖新造型），可叠加光场
+    BakePanel.tsx          格光场面板：分析盒/衰减/灯/可取消作业/逐格方程检查/面色来源/预览切换/导出
+    BakeReaderModal.tsx    读入页：文件重建矩阵、重算残差与面色、独立重解比对
     Panels.tsx             历史面板、结构/代价面板
     Overlays.tsx           Toast、工程库、基准报告、帮助模态
   main.tsx / styles.css
@@ -109,8 +157,14 @@ tests/
                            JSON 逐格往返、各类非法导入拒绝、隧道样例
   scenario.test.ts         3 项：128 全流程 vs 稠密 Uint8Array 逐格比对（2,097,152 格）+
                            面数/计数/射线断言、整盒撤销回到空树 checksum、刷新式 JSON 重开
-scripts/browser-smoke.mjs  Playwright 真实浏览器 E2E（可选，见下）
-verification/              实际验证产物：基准报告文本与浏览器截图
+  lightfield.test.ts       28 项：100/99·10/99 标定（Jacobi 与 LU）、固定 /6 不重除、2e-7 残差与
+                           1e-6 误差、E/a/盒边界拒绝、矩阵签名与 LU 复用、挖墙失效、无效灯不挪灯、
+                           旧确认变 stale 与撤销开门、空盒/无灯/孤立空气/a=0.8、取消保留未完成、
+                           面色公式与黑面、导出读入重算与篡改检测、门控光传播
+scripts/browser-smoke.mjs  Playwright 真实浏览器 E2E（基础功能，可选）
+scripts/bake-smoke.mjs     Playwright 真实浏览器 E2E（光场烘焙全链路，可选）
+scripts/lightfield-report.mjs  Node 确定性光场数值报告（输出到 verification/lightfield-report.txt）
+verification/              实际验证产物：基准/光场报告文本与浏览器截图
 ```
 
 **为什么选八叉树**：工作域最大 128³（稠密槽位 2,097,152 字节，本应用也记录该常驻槽位数），而题目场景同时包含大片空腔/整块实心与局部逐格修整。采用「均匀叶可合并八叉树」：空域只有 1 个根叶；64³ 实心盒写入后经 `compact()` 合并为 73 个存活节点（8 个 32³ 实心叶 + 56 个空叶 + 9 个祖先内部节点）；单格修整只拆分路径并在事后按 8 子同质合并。代码中**真实维护并在 UI/报告中记录**：存活节点/叶/内部节点数、占用格（按叶体积求和）、累计 `splitCount`/`mergeCount`、每笔 `visited/changed/outOfDomain`、每次拾取 DDA `probes`、几何构建毫秒与面数、截面构建毫秒。
@@ -145,6 +199,35 @@ verification/              实际验证产物：基准报告文本与浏览器�
 
 八叉树节点：`{ "l": <materialId> }` 为均匀叶（`l:0` 是空区域），`{ "c": [8 个节点] }` 为内部节点（子节点按 `(dx<<2)|(dy<<1)|dz` 排序，覆盖父立方体的八个半区）。`checksum` 是按规范稠密 key 顺序 `((x+S/2)*S+(y+S/2))*S+(z+S/2)` 对全部 S³ 材料字节计算的 FNV-1a 32 位哈希；导入时重建八叉树并重新计算比对，因此「重读核逐格材料」而非只比截图。
 
+工程文档可选地携带 `bakeBlock`（灯位、空气衰减、求解作业与确认面色分别成段保存）。其结构与独立烘焙导出 `voxel-light-field-bake` 一致，关键字段：
+
+```jsonc
+{
+  "version": 1,
+  "box": { "lo": [0,0,0], "hi": [8,8,8] },       // 各边 1..8 的半开整数分析盒
+  "lamps": [ { "id": 0, "cell": [2,3,3], "rgb": [1,1,1] } ],
+  "defaultAttenuation": 0.6,
+  "attenuationOverrides": [ { "cell": [0,0,0], "a": 0.8 } ],
+  "method": "jacobi",                              // 或 "lu"
+  "invalidLampIds": [],
+  "prepared": { "structureSignature": "…", "volumeChecksum": 0, "lampSignature": "…" },
+  "confirmed": {                                   // 旧确认光场；输入变更后保留但标 stale
+    "structureSignature": "…", "volumeChecksum": 0, "lampSignature": "…",
+    "field": {
+      "airCells": [[2,3,3] /* … */], "attenuation": [0.6 /* … */],
+      "emission": [[…],[…],[…]], "L": [[…],[…],[…]],
+      "residual": [1.5e-7,1.5e-7,1.5e-7], "iterations": 54, "method": "jacobi"
+    },
+    "faces": [ { "cell":[4,3,3], "normal":[-1,0,0], "lightCell":[3,3,3],
+                 "L":[…], "rgb01":[…] } ],
+    "residual": [1.5e-7,1.5e-7,1.5e-7], "iterations": 54, "method": "jacobi", "stats": [/*每通道*/]
+  },
+  "draftJob": null                                 // 取消后保留的未完成迭代，确认前为空
+}
+```
+
+独立「导出烘焙 JSON」的顶层格式为 `voxel-light-field-bake`（formatVersion 1），除上述参数与确认场外，还内嵌完整 `sourceProject`（原体积版，自带八叉树与 checksum）。读入页会严格校验全部字段，并用内嵌体积重建矩阵，对文件里的 `L` 重算残差、独立重解比对 `ΔL`、按公式重算每个面色；任何签名/残差/面色不符都在报告中列出。
+
 ---
 
 ## 5. 验证方式与实际执行结果
@@ -152,13 +235,19 @@ verification/              实际验证产物：基准报告文本与浏览器�
 以下均为本任务在当前容器内**实际执行**的验证（2026-12-03）：
 
 1. **类型与构建**
-   - `/opt/node-22/bin/npx tsc --noEmit`：0 错误（strict + noUnusedLocals）。
-   - `npm run build`（tsc + vite build）：成功，51 模块；产物 `dist/assets/index-*.js` ≈ 212 KB（gzip 72.5 KB）、CSS ≈ 17 KB。
-   - `npm run preview` 后 `curl http://127.0.0.1:8080/` 返回 200 且引用最新哈希资源。
+   - `./node_modules/.bin/tsc --noEmit`：0 错误（strict + noUnusedLocals）。
+   - `npm run build`（tsc + vite build）：成功，56 模块；产物 `dist/assets/index-*.js` ≈ 261 KB（gzip 88.4 KB）、CSS ≈ 20.9 KB（gzip 4.77 KB）。
+   - `npm run preview`（或在 8090 端口临时 preview）后 `curl http://127.0.0.1:<port>/` 返回 200 且引用最新哈希资源。
 
-2. **核心自动化测试**：`npm test`（Vitest，Node 环境）——**2 个测试文件、30 个用例全部通过**。
-   - 覆盖题目点名的全部情形：负侧取格（`(-64,-64,-64)` 等）、射线恰过格边角（三轴共时 → X 优先面）、棱 crossing（X 优先 Y）、贯通孔面数公式（含两端开口扣减）、封闭腔 `6·64²+6·24²=28032` 面、不同色接面无共享墙且绕序正确、整盒撤销回到单根空叶并恢复 checksum/重做还原、刷新式 JSON 重开。
+2. **核心自动化测试**：`npm test`（Vitest，Node 环境）——**3 个测试文件、58 个用例全部通过**（原核心/场景 30 项 + 新增 `lightfield.test.ts` 28 项）。
+   - 原有用例覆盖题目点名的全部情形：负侧取格（`(-64,-64,-64)` 等）、射线恰过格边角（三轴共时 → X 优先面）、棱 crossing（X 优先 Y）、贯通孔面数公式（含两端开口扣减）、封闭腔 `6·64²+6·24²=28032` 面、不同色接面无共享墙且绕序正确、整盒撤销回到单根空叶并恢复 checksum/重做还原、刷新式 JSON 重开。
    - `tests/scenario.test.ts` 在 128 域执行完整基准序列，并把同一组阶段函数在独立 `Uint8Array` 稠密参考体上重放，**逐格比对全部 2,097,152 个格且 checksum 一致**。
+   - 新增 28 项光场用例覆盖：双格标定精确解（Jacobi 与 LU 均收敛到 100/99、10/99，误差 ≤ 1e-6）、固定 /6 不按邻居数重除、2e-7 残差阈值与 a=0.8 收敛、E∈[0,1]/a∈[0,0.8]/盒边 ≤8 的拒绝、结构签名与 LU 缓存复用（改灯仅回代、挖墙即失效）、无效灯阻止确认且不挪灯、旧确认变 stale 与撤销开门、空盒/无灯/孤立空气/最大衰减、取消保留未完成、面色公式与无空气邻格黑面、导出读入重算与三类篡改检测、门控光传播（关门后暗房 L=0）。
+   - 确定性数值报告 `npm run bake:report`（落盘 `verification/lightfield-report.txt`）实测关键数字：
+     - 双格标定：n=2、无向耦合 1；Jacobi 18 轮残差 1.0e-7，`L1=1.010101000000 / L2=0.101010000000`；LU 回代残差 0、`L1=1.010101010101 / L2=0.101010101010`（与精确 100/99、10/99 一致）。
+     - 双房小屋：8³ 盒 512 格、空气未知量 181、无向耦合 410；Jacobi 54 轮残差 1.515e-7、266 个确认面色；`L(灯房)=1.071023 > L(门缝)=4.37e-4 > L(暗房)=1.78e-7`，开门时光真的逐格传到暗房；关门重烘后暗房 `L=0`。
+     - 边界：全空气 4³ 盒最远角 L>0；孤立空气格 a=0.8 时 `L=E=0.7`、0 轮；8³ 全空气 a=0.8 需 90 轮、残差 1.591e-7；同格叠灯 E=1.2 被拒绝。
+     - 读入页：签名一致、重算残差达标、面色 0 项不一致、独立重解 `ΔL=0`。
    - 确定性基准报告（`verification/benchmark-report.txt`，本机 Node 运行）关键数字：
      - 空域：1 节点、0 面；
      - 64³ 实心盒：访问/写入 262,144 格，合并后 **73 存活节点**，拆分 37,457 / 合并 37,448，外露面 **24,576**，几何构建 ~45 ms；
@@ -177,7 +266,16 @@ verification/              实际验证产物：基准报告文本与浏览器�
    - 截图见 `verification/01-initial-tunnel.png` … `verification/06-final.png`（截图环境额外安装了文泉驿中文字体与若干 Chromium 运行库；普通桌面浏览器自带中文字体与 WebGL，无需这些步骤）。
    - 复现方式：`npm run build && npm run preview`，另装 Playwright 浏览器后 `npm run smoke`（脚本优先用项目内 playwright，找不到时回退 `/tmp/pwtest`）。
 
-4. **Docker**：本验证容器内没有 Docker CLI/守护进程，因此**未实际构建镜像**；`Dockerfile`/`docker-compose.yml` 已按多阶段 + 镜像源参数编写，构建所需的 `npm ci`、`tsc && vite build` 与 `vite preview` 均已在本机等价执行通过。
+3b. **光场烘焙真实浏览器 E2E**：`npm run bake:smoke`（同一 Playwright + headless Chromium，访问 preview 服务）——**12/12 检查通过，0 个 pageerror / 0 条控制台错误**。
+   - 载入「光场双房小屋」后自动落在「格光场」页且系统已准备、两灯均有效；
+   - Jacobi 烘焙确认（实测 54 轮、残差 1.515e-7、266 个面色），阶段徽章变为「光场已确认（当前有效）」；
+   - 预览复选框可在原材质与烘焙派生色间切换；切到 LU 后再次烘焙出现「LU 分解已缓存（改灯仅回代）」徽章，第三次烘焙仍确认；
+   - 经剖面点击建立选中后，逐格方程检查面板正常渲染（E / 邻格和 / 方程两边 / 残差）；
+   - **整页 reload 后**确认光场仍判定为当前有效、两灯从 IndexedDB 恢复；读入页模态可正常打开。
+   - 截图见 `verification/bake-01-confirmed-jacobi.png` … `verification/bake-05-final.png`。
+   - 本容器无 root、无法 `apt install` Chromium 依赖，验证时用 `apt-get download`（Debian bookworm 清华镜像）把 12 个缺失 `.so` 的 deb 解包到 `/tmp/chromelibs`，再以 `LD_LIBRARY_PATH` 指向该目录运行；普通环境用 Playwright 官方 `npx playwright install chromium` 即可，无需此步骤。
+
+4. **Docker**：本验证容器内没有 Docker CLI/守护进程，因此**未实际构建镜像**；`Dockerfile`/`docker-compose.yml` 已按多阶段 + 镜像源参数编写，构建所需的 `npm ci`、`tsc && vite build` 与 `vite preview` 均已在本机等价执行通过。Dockerfile 未改动技术栈，新增的光场模块是纯前端 TS，随同一静态产物一起构建。
 
 ---
 

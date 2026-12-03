@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ProjectController } from './core/controller';
-import { createTunnelController } from './core/samples';
+import { createTunnelController, createLightRoomController, createCalibrationController } from './core/samples';
 import {
   BENCH_PHASES,
   measurePhase,
@@ -17,6 +17,7 @@ import {
   getLastOpenId,
   setLastOpenId,
   downloadProjectJson,
+  downloadJsonFile,
   readJsonFile,
   type ProjectMeta,
 } from './storage/idb';
@@ -24,10 +25,12 @@ import { Toolbar } from './ui/Toolbar';
 import { Viewport, type GeometryStatsInfo } from './ui/Viewport';
 import { SectionPanel } from './ui/SectionPanel';
 import { HistoryPanel, StatsPanel } from './ui/Panels';
+import { BakePanel } from './ui/BakePanel';
+import { BakeReaderModal } from './ui/BakeReaderModal';
 import { BenchModal, HelpModal, ProjectsModal, ToastStack, type ToastItem } from './ui/Overlays';
 
-type RightTab = 'section' | 'history' | 'stats';
-type ModalKind = 'projects' | 'bench' | 'help' | null;
+type RightTab = 'section' | 'history' | 'stats' | 'bake';
+type ModalKind = 'projects' | 'bench' | 'help' | 'bake-reader' | null;
 
 const TOOL_KEY_MAP: Record<string, ToolId> = {
   v: 'view',
@@ -60,6 +63,7 @@ export function App() {
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [geo, setGeo] = useState<GeometryStatsInfo | null>(null);
+  const [bakePreview, setBakePreview] = useState(true);
 
   const [benchRunning, setBenchRunning] = useState(false);
   const [benchProgress, setBenchProgress] = useState('');
@@ -192,6 +196,15 @@ export function App() {
     [showPlane, axis, layer, controller],
   );
 
+  // Section bake overlay follows the active (current-confirmed or draft) field.
+  const sectionBakeSource = useMemo(
+    () => (bakePreview ? controller.bake.sectionBakeSource() : null),
+    // bake controller emits bump the project uiTick; recompute on every render
+    // tick while the preview is on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [controller, bakePreview, controller.uiTick],
+  );
+
   // ---- project actions ----
   const newProject = useCallback(
     (size: DomainSize) => {
@@ -215,6 +228,38 @@ export function App() {
     void idbPutProject(c.toDoc()).then(() => setLastOpenId(c.doc.id)).catch(() => undefined);
     pushToast('已载入隧道示范：128 实心盒 + 贯通隧道 + 补回格', 'success');
   }, [pushToast, scheduleSave]);
+
+  const loadLightRoom = useCallback(() => {
+    const c = createLightRoomController();
+    c.onDirty = () => scheduleSave(c);
+    setController(c);
+    setLayer(3);
+    setRightTab('bake');
+    setModal(null);
+    void idbPutProject(c.toDoc()).then(() => setLastOpenId(c.doc.id)).catch(() => undefined);
+    pushToast('已载入光场双房小屋：隔墙开门、两盏可交换的灯、8³ 分析盒与 0.6 衰减已就绪', 'success');
+  }, [pushToast, scheduleSave]);
+
+  const loadCalibration = useCallback(() => {
+    const c = createCalibrationController();
+    c.onDirty = () => scheduleSave(c);
+    setController(c);
+    setLayer(0);
+    setRightTab('bake');
+    setModal(null);
+    void idbPutProject(c.toDoc()).then(() => setLastOpenId(c.doc.id)).catch(() => undefined);
+    pushToast('已载入双格标定场景：精确解应为 100/99 与 10/99（a=0.6，固定 /6）', 'success');
+  }, [pushToast, scheduleSave]);
+
+  const exportBakeJson = useCallback(() => {
+    try {
+      const doc = controller.bake.toExportDoc();
+      downloadJsonFile(doc, `${controller.doc.name}-光场烘焙`, 'bake.json');
+      pushToast('已导出烘焙 JSON：含分析盒、原体积版、灯、参数、格场与确认面色', 'success');
+    } catch (e) {
+      pushToast(`导出失败：${(e as Error).message}`, 'error');
+    }
+  }, [controller, pushToast]);
 
   const refreshProjects = useCallback(async () => {
     setProjectsLoading(true);
@@ -369,6 +414,8 @@ export function App() {
             label="示例 / 基准"
             items={[
               { label: '隧道示范（128 贯通孔 + 补格）', onClick: loadTunnel },
+              { label: '光场双房小屋（开门 + 双灯 + 8³ 分析盒）', onClick: loadLightRoom },
+              { label: '双格标定（100/99 与 10/99 精确解）', onClick: loadCalibration },
               { label: '128 性能基准（准备/更新代价）', onClick: () => void runBenchmark() },
             ]}
           />
@@ -418,6 +465,7 @@ export function App() {
             tool={tool}
             sphereRadius={radius}
             sectionPlane={sectionPlane}
+            bakePreview={bakePreview}
             onGeometryStats={setGeo}
             onToast={pushToast}
           />
@@ -426,6 +474,9 @@ export function App() {
           <div className="right-tabs">
             <button className={rightTab === 'section' ? 'rtab active' : 'rtab'} onClick={() => setRightTab('section')}>
               逐层截面
+            </button>
+            <button className={rightTab === 'bake' ? 'rtab active' : 'rtab'} onClick={() => setRightTab('bake')}>
+              格光场
             </button>
             <button className={rightTab === 'history' ? 'rtab active' : 'rtab'} onClick={() => setRightTab('history')}>
               历史 {controller.history.depth > 0 ? `(${controller.history.depth})` : ''}
@@ -444,6 +495,17 @@ export function App() {
                 onLayerChange={setLayer}
                 showPlane={showPlane}
                 onShowPlaneChange={setShowPlane}
+                bakeSource={sectionBakeSource}
+              />
+            )}
+            {rightTab === 'bake' && (
+              <BakePanel
+                controller={controller}
+                preview={bakePreview}
+                onPreviewChange={setBakePreview}
+                onOpenReader={() => setModal('bake-reader')}
+                onExport={exportBakeJson}
+                onToast={pushToast}
               />
             )}
             {rightTab === 'history' && <HistoryPanel controller={controller} />}
@@ -486,6 +548,11 @@ export function App() {
         progress={benchProgress}
         report={benchReport}
         onClose={() => setModal(null)}
+      />
+      <BakeReaderModal
+        open={modal === 'bake-reader'}
+        onClose={() => setModal(null)}
+        onToast={pushToast}
       />
       <HelpModal open={modal === 'help'} onClose={() => setModal(null)} />
     </div>

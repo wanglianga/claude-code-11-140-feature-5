@@ -22,6 +22,21 @@ import type { MaterialDef, SliceAxis } from './types';
 export const SECTION_BG: [number, number, number] = [13, 18, 28];
 export const SECTION_GRID: [number, number, number] = [38, 48, 68];
 
+/**
+ * Optional bake overlay for the section raster. Air cells show their actual
+ * (non-negative) field L directly; solid cells inside the analysis box use a
+ * derived tint from their air neighbours (black when they have none). This is
+ * a section-only visualisation — confirmed face colours live on real exposed
+ * faces, not on the cutting plane.
+ */
+export interface SectionBakeSource {
+  isInBox(cell: [number, number, number]): boolean;
+  /** Field L for an in-box air cell, per channel (values may exceed 1). */
+  airL(cell: [number, number, number]): [number, number, number] | null;
+  /** Derived 0..1 RGB for an in-box solid cell; null = black (no air neighbour). */
+  solidTint(cell: [number, number, number]): [number, number, number] | null;
+}
+
 export interface SectionImage {
   size: number;
   axis: SliceAxis;
@@ -40,6 +55,7 @@ export function buildSectionImage(
   axis: SliceAxis,
   layer: number,
   materials: MaterialDef[],
+  bake?: SectionBakeSource | null,
 ): SectionImage {
   const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const S = vol.size;
@@ -75,12 +91,41 @@ export function buildSectionImage(
       const p = (v * S + u) * 4;
       cellIds[v * S + u] = mat;
       if (mat === 0) {
+        if (bake && bake.isInBox([x, y, z])) {
+          // Air cell: show the actual non-negative field L, tone-curved with
+          // the same L/(1+L) mapping used for faces; exact L is in the
+          // per-cell inspector (no value is hidden by clipping).
+          const Lv = bake.airL([x, y, z]);
+          if (Lv) {
+            rgba[p] = Math.round(255 * (Lv[0] / (1 + Lv[0])));
+            rgba[p + 1] = Math.round(255 * (Lv[1] / (1 + Lv[1])));
+            rgba[p + 2] = Math.round(255 * (Lv[2] / (1 + Lv[2])));
+            rgba[p + 3] = 255;
+            continue;
+          }
+        }
         rgba[p] = SECTION_BG[0];
         rgba[p + 1] = SECTION_BG[1];
         rgba[p + 2] = SECTION_BG[2];
         rgba[p + 3] = 255;
       } else {
         const rgb = rgbById.get(mat) ?? [255, 0, 255];
+        if (bake && bake.isInBox([x, y, z])) {
+          const tint = bake.solidTint([x, y, z]);
+          if (tint) {
+            rgba[p] = Math.round(255 * tint[0]);
+            rgba[p + 1] = Math.round(255 * tint[1]);
+            rgba[p + 2] = Math.round(255 * tint[2]);
+            rgba[p + 3] = 255;
+            continue;
+          }
+          // In-box solid cell with no adjacent air → black by the rule.
+          rgba[p] = 0;
+          rgba[p + 1] = 0;
+          rgba[p + 2] = 0;
+          rgba[p + 3] = 255;
+          continue;
+        }
         rgba[p] = rgb[0];
         rgba[p + 1] = rgb[1];
         rgba[p + 2] = rgb[2];

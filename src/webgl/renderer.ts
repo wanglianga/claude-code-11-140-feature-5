@@ -27,11 +27,15 @@ precision mediump float;
 varying vec3 vNormal;
 varying vec3 vColor;
 uniform vec3 uLightDir;
+uniform float uBakeMode;
 void main() {
   vec3 n = normalize(vNormal);
   float d = max(dot(n, normalize(uLightDir)), 0.0);
   float shade = 0.52 + 0.48 * d;
-  gl_FragColor = vec4(vColor * shade, 1.0);
+  // In bake preview the colour already encodes the solved light field, so the
+  // directional lamp must not be applied a second time.
+  vec3 col = mix(vColor * shade, vColor, uBakeMode);
+  gl_FragColor = vec4(col, 1.0);
 }`;
 
 const FLAT_VS = `
@@ -97,6 +101,7 @@ export class VoxelRenderer {
     aColor: number;
     uMVP: WebGLUniformLocation | null;
     uLightDir: WebGLUniformLocation | null;
+    uBakeMode: WebGLUniformLocation | null;
   };
   private readonly flatLoc: {
     aPosition: number;
@@ -106,6 +111,12 @@ export class VoxelRenderer {
   private mesh: MeshBuffers | null = null;
   private indexCount = 0;
   private overlayBuffers: OverlayBuffer[] = [];
+  private bakeMode = false;
+
+  /** When true the mesh colours are treated as baked (no directional shading). */
+  setBakeMode(bake: boolean): void {
+    this.bakeMode = bake;
+  }
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -137,6 +148,7 @@ export class VoxelRenderer {
       aColor: gl.getAttribLocation(this.solidProgram, 'aColor'),
       uMVP: gl.getUniformLocation(this.solidProgram, 'uMVP'),
       uLightDir: gl.getUniformLocation(this.solidProgram, 'uLightDir'),
+      uBakeMode: gl.getUniformLocation(this.solidProgram, 'uBakeMode'),
     };
     this.flatLoc = {
       aPosition: gl.getAttribLocation(this.flatProgram, 'aPosition'),
@@ -226,6 +238,7 @@ export class VoxelRenderer {
       this.disableAttribs();
       gl.uniformMatrix4fv(this.solidLoc.uMVP, false, vp);
       gl.uniform3f(this.solidLoc.uLightDir, 0.45, 0.85, 0.55);
+      if (this.solidLoc.uBakeMode) gl.uniform1f(this.solidLoc.uBakeMode, this.bakeMode ? 1 : 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.mesh.position);
       gl.enableVertexAttribArray(this.solidLoc.aPosition);
       gl.vertexAttribPointer(this.solidLoc.aPosition, 3, gl.FLOAT, false, 0, 0);

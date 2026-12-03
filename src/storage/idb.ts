@@ -102,12 +102,17 @@ export function setLastOpenId(id: string | null): void {
 
 /** Download a project document as a JSON file (export). */
 export function downloadProjectJson(doc: ProjectDoc): void {
-  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+  downloadJsonFile(doc, doc.name, 'voxel.json');
+}
+
+/** Generic JSON download used by the standalone bake export too. */
+export function downloadJsonFile(data: unknown, name: string, suffix: string): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const safe = doc.name.replace(/[^\w一-龥.-]+/g, '_').slice(0, 60) || 'voxel-project';
+  const safe = name.replace(/[^\w一-龥.-]+/g, '_').slice(0, 60) || 'export';
   a.href = url;
-  a.download = `${safe}.voxel.json`;
+  a.download = `${safe}.${suffix}`;
   document.body.appendChild(a);
   a.click();
   a.remove();

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectController } from '../core/controller';
-import { buildSurfaceGeometry } from '../core/geometry';
+import { buildSurfaceGeometry, type BakeColorSource } from '../core/geometry';
 import {
   clampCamera,
   createDefaultCamera,
@@ -31,6 +31,7 @@ interface ViewportProps {
   tool: ToolId;
   sphereRadius: number;
   sectionPlane: { axis: SliceAxis; layer: number; size: number } | null;
+  bakePreview: boolean;
   onGeometryStats?: (g: GeometryStatsInfo) => void;
   onToast: (message: string, kind?: 'info' | 'error' | 'success') => void;
 }
@@ -93,7 +94,7 @@ function clampCellToDomain(size: number, c: Coord3): Coord3 {
 }
 
 export function Viewport(props: ViewportProps) {
-  const { controller, tool, sphereRadius, sectionPlane, onGeometryStats, onToast } = props;
+  const { controller, tool, sphereRadius, sectionPlane, bakePreview, onGeometryStats, onToast } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<VoxelRenderer | null>(null);
   const camRef = useRef<OrbitCamera>(createDefaultCamera(controller.doc.domain.size));
@@ -150,7 +151,20 @@ export function Viewport(props: ViewportProps) {
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    const g = buildSurfaceGeometry(controller.vol, controller.doc.materials);
+    const bake = controller.bake;
+    let bakeSource: BakeColorSource | null = null;
+    // Only an actual solved field (current confirmation or retained draft)
+    // drives the preview; before any bake the box never blackens materials.
+    if (bakePreview && bake.system && bake.activeResult()) {
+      const sys = bake.system;
+      const faceMap = bake.faceColorMap();
+      bakeSource = {
+        isInBox: (cell) => sys.containsCell(cell),
+        faceRgb01: (cell, normal) => faceMap.get(`${cell.join(',')}|${normal.join(',')}`),
+      };
+    }
+    renderer.setBakeMode(!!bakeSource);
+    const g = buildSurfaceGeometry(controller.vol, controller.doc.materials, bakeSource);
     renderer.setGeometry(g);
     onGeometryStats?.({
       faces: g.faceCount,
@@ -160,7 +174,7 @@ export function Viewport(props: ViewportProps) {
     });
     applyOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controller, controller.uiTick]);
+  }, [controller, controller.uiTick, bakePreview]);
 
   // ---- reset the orbit camera only when the project instance is replaced ----
   useEffect(() => {
@@ -171,11 +185,12 @@ export function Viewport(props: ViewportProps) {
   useEffect(() => {
     applyOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tool, sphereRadius, sectionPlane, controller]);
+  }, [tool, sphereRadius, sectionPlane, controller, bakePreview]);
 
   function composeOverlay(): OverlayState {
     const pick = hoverPickRef.current;
     const preview = dragPreviewRef.current;
+    const bake = controller.bake;
     const base: OverlayState = {
       tool,
       sectionPlane: sectionPlane
@@ -187,6 +202,16 @@ export function Viewport(props: ViewportProps) {
       addTargetValid: pick?.addTargetInDomain ?? false,
       box: null,
       sphere: null,
+      analysisBox: bake.block.box
+        ? { lo: bake.block.box.lo, hi: bake.block.box.hi }
+        : null,
+      lamps: bake.block.box
+        ? bake.block.lamps.map((l) => ({
+            cell: l.cell,
+            rgb: l.rgb,
+            invalid: bake.block.invalidLampIds.includes(l.id),
+          }))
+        : [],
     };
     if (preview && 'lo' in preview) base.box = preview;
     if (preview && 'center' in preview) base.sphere = preview;

@@ -1,6 +1,8 @@
 import { History, cloneSelection } from './history';
 import { OctreeVolume } from './octree';
 import { docFromVolume, parseAndBuild, DEFAULT_MATERIALS } from './project';
+import { BakeController } from './bakeController';
+import { emptyBakeBlock } from './bakeDoc';
 import type {
   Diff,
   EditKind,
@@ -21,6 +23,7 @@ export class ProjectController {
   doc: ProjectDoc;
   vol: OctreeVolume;
   readonly history = new History();
+  readonly bake: BakeController;
   selection: Selection | null = null;
   activeMaterialId: number;
   saveState: SaveState = 'idle';
@@ -39,7 +42,15 @@ export class ProjectController {
   constructor(doc: ProjectDoc, vol: OctreeVolume) {
     this.doc = doc;
     this.vol = vol;
+    this.bake = new BakeController(this);
     this.activeMaterialId = doc.materials[0]?.id ?? DEFAULT_MATERIALS[0].id;
+    if (doc.bakeBlock) this.bake.loadBlock(doc.bakeBlock);
+    // Bake edits (box/lamps/jobs) surface through the same subscription and
+    // count as unsaved project changes.
+    this.bake.subscribe(() => {
+      this.emit();
+      this.onDirty?.();
+    });
   }
 
   static createEmpty(size: 32 | 64 | 128, name: string): ProjectController {
@@ -105,6 +116,7 @@ export class ProjectController {
     this.selection = selectionAfter ? cloneSelection(selectionAfter) : null;
     this.doc.revision = this.history.version;
     this.volumeVersion++;
+    this.bake.onVolumeChanged();
     this.emit();
     this.onDirty?.();
     return entry.id;
@@ -116,6 +128,7 @@ export class ProjectController {
     this.selection = entry.selectionBefore ? cloneSelection(entry.selectionBefore) : null;
     this.doc.revision = this.history.version;
     this.volumeVersion++;
+    this.bake.onVolumeChanged();
     this.emit();
     this.onDirty?.();
     return true;
@@ -127,6 +140,7 @@ export class ProjectController {
     this.selection = entry.selectionAfter ? cloneSelection(entry.selectionAfter) : null;
     this.doc.revision = this.history.version;
     this.volumeVersion++;
+    this.bake.onVolumeChanged();
     this.emit();
     this.onDirty?.();
     return true;
@@ -142,6 +156,7 @@ export class ProjectController {
     this.saveState = 'idle';
     this.saveMessage = '';
     this.lastSavedAt = null;
+    this.bake.loadBlock(doc.bakeBlock ?? emptyBakeBlock());
     this.volumeVersion++;
     this.emit();
   }
@@ -156,12 +171,14 @@ export class ProjectController {
 
   /** Serialise the CURRENT volume/materials (never a stale snapshot). */
   toDoc(): ProjectDoc {
-    return docFromVolume(this.vol, this.doc.materials, {
+    const doc = docFromVolume(this.vol, this.doc.materials, {
       id: this.doc.id,
       name: this.doc.name,
       revision: this.history.version || this.doc.revision,
       createdAt: this.doc.createdAt,
     });
+    doc.bakeBlock = this.bake.toBlock();
+    return doc;
   }
 
   /** Stable token for async view jobs (section render, etc.). */
